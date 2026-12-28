@@ -125,6 +125,24 @@ function persist(task: PersistedTask): void {
 
 const restored = loadPersisted();
 
+/** Which task owns the screen. Bumped whenever the user moves on (new goal,
+ *  New task, cancel, follow-up, opening another task). Anything async checks it
+ *  after waiting, so an abandoned run can't write to the screen or to storage.
+ *  It only silences the view: the backend run is not stopped. */
+let generation = 0;
+
+/** A check that stays true until the screen moves on to something else. */
+function watchTask(): () => boolean {
+  const mine = generation;
+  return () => mine === generation;
+}
+
+/** Take over the screen, making every earlier check false. */
+function claimTask(): () => boolean {
+  generation += 1;
+  return watchTask();
+}
+
 export const useDelegateStore = create<DelegateState>((set, get) => ({
   status: restored?.status ?? 'idle',
   goal: restored?.goal ?? '',
@@ -140,15 +158,19 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
   submit: async (goal) => {
     const trimmed = goal.trim();
     if (!trimmed) return;
+    const isCurrent = claimTask();
     set({ goal: trimmed, plan: null, result: null, error: null, status: 'understanding' });
 
     let plan: DelegatePlan;
     try {
-      plan = await delegateEngine.plan(trimmed, (s) => set({ status: s }));
+      plan = await delegateEngine.plan(trimmed, (s) => { if (isCurrent()) set({ status: s }); });
     } catch (err) {
+      if (!isCurrent()) return;
       set({ status: 'failed', error: err instanceof Error ? err.message : String(err) });
       return;
     }
+    // An abandoned goal's plan must not be shown, and above all not run.
+    if (!isCurrent()) return;
 
     if (plan.requiresApproval) {
       // Pause for the confirmation step before any external/irreversible action.
@@ -159,21 +181,23 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
 
     // Safe goal (research / summarize / draft / analyze / plan) — run straight through.
     set({ plan });
-    await runExecution(plan, set, get);
+    await runExecution(plan, set, get, isCurrent);
   },
 
   confirm: async () => {
     const { plan, status } = get();
     if (!plan || status !== 'awaiting_confirmation') return;
-    await runExecution(plan, set, get);
+    await runExecution(plan, set, get, watchTask());
   },
 
   cancel: () => {
+    claimTask();
     set({ status: 'idle', plan: null, result: null, error: null });
     persist({ status: 'idle', goal: '', plan: null, result: null, runId: null, sessionId: null });
   },
 
   reset: () => {
+    claimTask();
     set({
       status: 'idle', goal: '', plan: null, result: null, error: null,
       runId: null, sessionId: null, thread: [], stopping: false,
@@ -184,14 +208,15 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
   stop: async () => {
     const { runId } = get();
     if (!runId) return;
+    const isCurrent = watchTask();
     set({ stopping: true });
     try {
       const res = await window.artha.delegate.cancel(runId);
-      if (!res.ok) set({ error: res.error ?? 'Could not stop the task.' });
+      if (!res.ok && isCurrent()) set({ error: res.error ?? 'Could not stop the task.' });
     } catch (err) {
-      set({ error: err instanceof Error ? err.message : String(err) });
+      if (isCurrent()) set({ error: err instanceof Error ? err.message : String(err) });
     } finally {
-      set({ stopping: false });
+      if (isCurrent()) set({ stopping: false });
     }
   },
 
@@ -204,20 +229,25 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
     // (Previously this called runExecution, which started a SECOND run via
     // delegate.start — in a new session, on the original goal — and tracked the
     // wrong one. That's why follow-ups didn't work.)
-    set({ error: null, status: 'executing', result: null });
+    const isCurrent = claimTask();
+    set({ error: null, status: 'executing', result: null, stopping: false });
     try {
       const res = await window.artha.delegate.continue(sessionId, trimmed);
+      if (!isCurrent()) return;
       if (!res.ok || !res.runId) { set({ status: 'failed', error: res.error ?? 'Could not continue the task.' }); return; }
       set({ runId: res.runId });
       await get().loadThread();
+      if (!isCurrent()) return;
       const result = await pollRunToTerminal(res.runId, sessionId, {
-        onStage: (s) => set({ status: s }),
+        onStage: (s) => { if (isCurrent()) set({ status: s }); },
         onStep: () => { /* per-step markers come from the backend trace */ },
       });
+      if (!isCurrent()) return;
       const terminal: DelegateStatus = result.verified ? 'completed' : 'needs_review';
       set({ result, status: terminal });
       await get().loadThread();
     } catch (err) {
+      if (!isCurrent()) return;
       set({ status: 'failed', error: err instanceof Error ? err.message : String(err) });
       void get().loadThread();
     }
@@ -226,8 +256,10 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
   loadThread: async () => {
     const { sessionId } = get();
     if (!sessionId) return;
+    const isCurrent = watchTask();
     try {
-      set({ thread: await window.artha.delegate.thread(sessionId) });
+      const thread = await window.artha.delegate.thread(sessionId);
+      if (isCurrent()) set({ thread });
     } catch { /* non-fatal */ }
   },
 
@@ -235,10 +267,12 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
     // Reopen with the task's HONEST state. This used to hardcode
     // status:'completed', which re-asserted a completion the evidence may not
     // support — the exact false-completion this phase removed.
-    set({ sessionId, runId, error: null, plan: null, result: null, status: 'reviewing' });
+    const isCurrent = claimTask();
+    set({ sessionId, runId, error: null, plan: null, result: null, status: 'reviewing', stopping: false });
     if (runId) {
       try {
         const st = await window.artha.delegate.status(runId, sessionId);
+        if (!isCurrent()) return;
         if (st.status === 'failed') {
           set({ status: 'failed', error: st.message || st.output || 'The task did not complete.' });
         } else if (st.status === 'running') {
@@ -258,6 +292,7 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
           });
         }
       } catch {
+        if (!isCurrent()) return;
         set({ status: 'needs_review' });   // never claim completed on a lookup failure
       }
     }
@@ -274,7 +309,9 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
   decide: async (decision) => {
     const { runId, sessionId, result } = get();
     if (!runId || !sessionId || !window.artha?.delegate?.decide) return;
+    const isCurrent = watchTask();
     const res = await window.artha.delegate.decide(runId, sessionId, decision);
+    if (!isCurrent()) return;
     if (!res.ok) { set({ error: res.error ?? 'Could not record your decision.' }); return; }
     if (decision === 'accepted') {
       // The projection now reports the task completed — reflect it honestly.
@@ -301,21 +338,23 @@ async function runExecution(
   plan: DelegatePlan,
   set: (partial: Partial<DelegateState>) => void,
   get: () => DelegateState,
+  isCurrent: () => boolean,
 ): Promise<void> {
   /** Mutate one step's status without losing the rest of the plan. */
   const setStep = (index: number, status: DelegatePlanStep['status']): void => {
     const current = get().plan;
-    if (!current) return;
+    if (!current || !isCurrent()) return;
     const steps = current.steps.map((s) => (s.index === index ? { ...s, status } : s));
     set({ plan: { ...current, steps } });
   };
 
   try {
     const result = await delegateEngine.execute(plan, {
-      onStage: (s) => set({ status: s }),
+      onStage: (s) => { if (isCurrent()) set({ status: s }); },
       onStep: setStep,
-      onIds: ({ runId, sessionId }) => set({ runId, sessionId }),
+      onIds: ({ runId, sessionId }) => { if (isCurrent()) set({ runId, sessionId }); },
     });
+    if (!isCurrent()) return;
     // Honest terminal state: 'completed' ONLY when system-verified, else
     // 'needs_review'. Never force a green completed over an unverified run.
     const terminal: DelegateStatus = result.verified ? 'completed' : 'needs_review';
@@ -326,6 +365,7 @@ async function runExecution(
       runId: get().runId, sessionId: get().sessionId,
     });
   } catch (err) {
+    if (!isCurrent()) return;
     set({ status: 'failed', error: err instanceof Error ? err.message : String(err) });
     persist({
       status: 'failed', goal: get().goal, plan: get().plan, result: null,
