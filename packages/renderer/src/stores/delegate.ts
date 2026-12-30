@@ -276,7 +276,22 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
         if (st.status === 'failed') {
           set({ status: 'failed', error: st.message || st.output || 'The task did not complete.' });
         } else if (st.status === 'running') {
+          // The callbacks that started this run were silenced when the screen
+          // moved on, so follow it from here or the result never appears.
           set({ status: 'executing' });
+          await get().loadThread();
+          if (!isCurrent()) return;
+          try {
+            const result = await pollRunToTerminal(runId, sessionId, {
+              onStage: (s) => { if (isCurrent()) set({ status: s }); },
+              onStep: () => { /* a reopened task has no plan to mark up */ },
+            });
+            if (!isCurrent()) return;
+            set({ result, status: result.verified ? 'completed' : 'needs_review' });
+          } catch (err) {
+            if (!isCurrent()) return;
+            set({ status: 'failed', error: err instanceof Error ? err.message : String(err) });
+          }
         } else {
           set({
             status: st.isComplete ? 'completed' : 'needs_review',

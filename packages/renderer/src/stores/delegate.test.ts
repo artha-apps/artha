@@ -250,6 +250,61 @@ describe('after opening another task', () => {
   });
 });
 
+describe('reopening a task that is still running', () => {
+  /** Abandon a run with New task, then reopen it while the backend is busy. */
+  async function reopen() {
+    const original = await startRun('old goal');
+    original.hooks.onIds?.({ runId: 'old-run', sessionId: 'old-session' });
+    store().reset();
+    mocks.ipc.status.mockResolvedValueOnce({ status: 'running' });
+    const poll = deferred<DelegateResult>();
+    let hooks!: ExecuteHooks;
+    mocks.poll.mockImplementationOnce((_r: string, _s: string, h: ExecuteHooks) => {
+      hooks = h;
+      return poll.promise;
+    });
+    const done = store().openTask('old-session', 'old-run');
+    await flush();
+    return { poll, done, hooks };
+  }
+
+  it('keeps tracking it until the result arrives', async () => {
+    const { poll, done, hooks } = await reopen();
+    expect(store().status).toBe('executing');
+    expect(mocks.poll).toHaveBeenCalledWith('old-run', 'old-session', expect.anything());
+
+    hooks.onStage('reviewing');
+    expect(store().status).toBe('reviewing');
+    poll.resolve(RESULT);
+    await done;
+
+    expect(store().status).toBe('completed');
+    expect(store().result).toEqual(RESULT);
+  });
+
+  it('shows a failure that arrives later', async () => {
+    const { poll, done } = await reopen();
+
+    poll.reject(new Error('run failed'));
+    await done;
+
+    expect(store().status).toBe('failed');
+    expect(store().error).toBe('run failed');
+  });
+
+  it('stops tracking it after New task', async () => {
+    const { poll, done, hooks } = await reopen();
+    store().reset();
+    const before = screen();
+
+    hooks.onStage('reviewing');
+    poll.resolve(RESULT);
+    await done;
+
+    expect(screen()).toEqual(before);
+  });
+});
+
 describe('after a follow-up', () => {
   it('ignores late updates from the older run', async () => {
     const { run, hooks, done } = await startRun('old goal');
