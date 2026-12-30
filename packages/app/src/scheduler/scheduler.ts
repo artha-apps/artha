@@ -10,6 +10,8 @@
  *   init()           — called once on app launch; loads all enabled tasks and
  *                      schedules them with node-schedule.
  *   scheduleTask()   — idempotent upsert; safe to call after create/update.
+ *                      A never-run one-shot whose time has passed is disabled
+ *                      and recorded as 'missed'; it is never run late.
  *   cancelTask()     — cancels the in-memory job without deleting the DB row.
  *   shutdown()       — cancels all jobs (called on app quit).
  */
@@ -22,6 +24,10 @@ import { startCheckIn, finishCheckIn, addBreadcrumb, captureException } from '..
 
 /** Sentry cron-monitor slug for the daily health check. */
 const HEALTH_MONITOR_SLUG = 'artha-daily-health';
+
+/** Stored on a one-shot task that was never run before its time passed. */
+export const MISSED_DETAIL =
+  'This one-time task did not run because its scheduled time had already passed. Artha will not run it automatically.';
 
 /** Shape of a row from the scheduled_tasks table. */
 export interface ScheduledTask {
@@ -36,8 +42,11 @@ export interface ScheduledTask {
   /** SQLite boolean: 1 = active, 0 = disabled / already fired (one-shot). */
   is_enabled: number;
   last_run_at: number | null;
-  /** 'running' | 'ok' | 'error' — persisted for display in the UI. */
+  /** 'running' | 'ok' | 'error' | 'cancelled' | 'blocked' | 'unverified' |
+   *  'missed' — persisted for display in the UI. */
   last_status: string | null;
+  /** One-line explanation of last_status. */
+  last_detail: string | null;
   run_count: number;
   created_at: number;
 }
@@ -187,8 +196,18 @@ export class SchedulerService {
     } else if (task.fire_at) {
       const fireDate = new Date(task.fire_at * 1000);
       if (fireDate <= new Date()) {
-        console.warn(`[Artha] One-shot task "${task.name}" fire_at is in the past; skipping.`);
+        // A task that has run before keeps what that run recorded.
+        if (task.last_run_at) {
+          console.warn(`[Artha] One-shot task "${task.name}" fire_at is in the past; skipping.`);
+        } else {
+          this.markMissed(task);
+        }
         return;
+      }
+      // A missed task given a new future time is waiting again.
+      if (task.last_status === 'missed') {
+        getDb().prepare(`UPDATE scheduled_tasks SET last_status=NULL, last_detail=NULL WHERE task_id=?`)
+          .run(task.task_id);
       }
       const job = schedule.scheduleJob(task.task_id, fireDate, run);
       if (job) {
@@ -196,6 +215,13 @@ export class SchedulerService {
         console.log(`[Artha] Scheduled one-shot task "${task.name}" at ${fireDate.toISOString()}`);
       }
     }
+  }
+
+  /** Disable a one-shot whose time passed without a run, and say why. */
+  private markMissed(task: ScheduledTask): void {
+    getDb().prepare(`UPDATE scheduled_tasks SET is_enabled=0, last_status='missed', last_detail=? WHERE task_id=?`)
+      .run(MISSED_DETAIL, task.task_id);
+    console.warn(`[Artha] One-shot task "${task.name}" missed its time; disabled.`);
   }
 
   /** Cancel the in-memory job for a task (does not delete the DB row). */
@@ -234,7 +260,8 @@ export class SchedulerService {
     `).run(id, input.name, input.prompt, input.cron ?? null, input.fire_at ?? null);
     const task = db.prepare(`SELECT * FROM scheduled_tasks WHERE task_id=?`).get(id) as ScheduledTask;
     this.scheduleTask(task);
-    return task;
+    // Re-read: scheduling may have marked the task missed.
+    return db.prepare(`SELECT * FROM scheduled_tasks WHERE task_id=?`).get(id) as ScheduledTask;
   }
 
   /** Merge a partial patch over an existing task row and re-schedule it if
@@ -259,7 +286,8 @@ export class SchedulerService {
     const updated = db.prepare(`SELECT * FROM scheduled_tasks WHERE task_id=?`).get(taskId) as ScheduledTask;
     this.cancelTask(taskId);
     if (updated.is_enabled) this.scheduleTask(updated);
-    return updated;
+    // Re-read: scheduling may have changed the task's status.
+    return db.prepare(`SELECT * FROM scheduled_tasks WHERE task_id=?`).get(taskId) as ScheduledTask;
   }
 
   /** Cancel the in-memory job and delete the DB row permanently. */

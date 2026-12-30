@@ -17,6 +17,7 @@ interface ScheduledTask {
   is_enabled: number;
   last_run_at: number | null;
   last_status: string | null;
+  last_detail: string | null;
   run_count: number;
   created_at: number;
 }
@@ -254,7 +255,13 @@ export default function SchedulerPanel() {
                     {task.last_status === 'ok' && <CheckCircle2 size={13} className="text-artha-success shrink-0" />}
                     {task.last_status === 'error' && <AlertCircle size={13} className="text-artha-danger shrink-0" />}
                     {task.last_status === 'running' && <RefreshCw size={13} className="text-yellow-400 animate-spin shrink-0" />}
+                    {task.last_status === 'missed' && <AlertCircle size={13} className="text-yellow-400 shrink-0" />}
                     <span className="text-sm font-medium text-artha-text truncate">{task.name}</span>
+                    {task.last_status === 'missed' && (
+                      <span className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-semibold uppercase tracking-wide bg-yellow-400/15 text-yellow-400">
+                        Missed
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-artha-muted mt-0.5 truncate">{task.prompt}</p>
                   <div className="flex items-center gap-3 mt-2 text-xs text-artha-muted">
@@ -266,6 +273,9 @@ export default function SchedulerPanel() {
                     <span>Last run: {timeAgo(task.last_run_at)}</span>
                     <span>Runs: {task.run_count}</span>
                   </div>
+                  {task.last_status === 'missed' && task.last_detail && (
+                    <p className="text-xs text-artha-muted mt-1">{task.last_detail}</p>
+                  )}
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
                   <button

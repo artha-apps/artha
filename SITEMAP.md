@@ -126,7 +126,8 @@
 | **docs/** | |
 | `src/docs/generator.ts` | `generateDocument()` — renders DOCX (`docx`), PPTX (`pptxgenjs`), XLSX (`xlsx`), PDF (`pdf-lib`) from a spec |
 | **scheduler/** | |
-| `src/scheduler/scheduler.ts` | `SchedulerService` — cron / one-shot task runner via `node-schedule` |
+| `src/scheduler/scheduler.ts` | `SchedulerService` — cron / one-shot task runner via `node-schedule`; marks never-run past one-shots `missed` |
+| `src/scheduler/scheduler.test.ts` | Missed one-shot tests with a fake database and fake `node-schedule` |
 | **types/** | |
 | `src/types/nut-js.d.ts` | Ambient module shim for the lazily-loaded `@nut-tree-fork/nut-js` optional native dep |
 | `src/types/rag-extractors.d.ts` | Ambient shims for the pdf-parse internal entry + mammoth (avoids debug-mode fixture read / missing types) |
