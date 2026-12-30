@@ -156,7 +156,8 @@
 | **stores/** | |
 | `src/stores/chat.ts` | Zustand store — `ActiveView` + `ActiveTab` unions, messages, pending attachments, clarify state, per-chat `scopes`, `Project` (incl. `default_skill_id`) |
 | `src/stores/browser.ts` | Zustand store for the embedded browser pane — URL, driving mode (agent/user), handoff state |
-| `src/stores/delegate.ts` | Zustand store for the Delegate room — single-task lifecycle (status/goal/plan/result), drives plan→approve→execute, persists the current task to localStorage |
+| `src/stores/delegate.ts` | Zustand store for the Delegate room — single-task lifecycle (status/goal/plan/result), drives plan→approve→execute, persists the current task to localStorage; updates from an abandoned run are ignored |
+| `src/stores/delegate.test.ts` | Tests that late plan, stage, step, result and error updates from an abandoned Delegate run change nothing |
 | **services/** | |
 | `src/services/delegateService.ts` | Delegate types + pluggable `DelegateEngine`. `ipcDelegateEngine` (Electron) plans heuristically for the approval UX, then EXECUTES non-blocking via `delegate.start` + polls `delegate.status` (Bodhi → orchestrator) so long runs stay observable; `mockDelegateEngine` is the non-Electron/test fallback. `delegateEngine` auto-selects |
 | **lib/** | |
