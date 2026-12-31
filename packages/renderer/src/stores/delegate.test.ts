@@ -346,3 +346,63 @@ describe('after a follow-up', () => {
     expect(screen()).toEqual(before);
   });
 });
+
+describe('the stage a failure happened on', () => {
+  it('is the planning stage that was active', async () => {
+    mocks.plan.mockImplementationOnce(async (_goal: string, onStage: ExecuteHooks['onStage']) => {
+      onStage('retrieving_context');
+      throw new Error('planning broke');
+    });
+    await store().submit('a goal');
+
+    expect(store().status).toBe('failed');
+    expect(store().failedStage).toBe('retrieving_context');
+  });
+
+  it.each(['executing', 'reviewing'] as const)('is %s when the run fails there', async (stage) => {
+    const { run, hooks, done } = await startRun('a goal');
+    hooks.onStage(stage);
+    run.reject(new Error('run broke'));
+    await done;
+
+    expect(store().failedStage).toBe(stage);
+  });
+
+  it('is unknown for a failed task reopened from history, even after an earlier failure', async () => {
+    const { run, done } = await startRun('a goal');
+    run.reject(new Error('run broke'));
+    await done;
+
+    mocks.ipc.status.mockResolvedValueOnce({ status: 'failed', message: 'old failure' });
+    await store().openTask('old-session', 'old-run');
+
+    expect(store().status).toBe('failed');
+    expect(store().failedStage).toBeNull();
+  });
+
+  it('is executing when a reopened running task fails', async () => {
+    mocks.ipc.status.mockResolvedValueOnce({ status: 'running' });
+    mocks.poll.mockRejectedValueOnce(new Error('run broke'));
+    await store().openTask('session', 'run');
+
+    expect(store().failedStage).toBe('executing');
+  });
+
+  it('is unknown when a follow-up never starts', async () => {
+    await store().openTask('session', null);
+    mocks.ipc.continue.mockResolvedValueOnce({ ok: false });
+    await store().continueTask('try again');
+
+    expect(store().status).toBe('failed');
+    expect(store().failedStage).toBeNull();
+  });
+
+  it('is executing when a started follow-up fails', async () => {
+    await store().openTask('session', null);
+    mocks.ipc.continue.mockResolvedValueOnce({ ok: true, runId: 'new-run' });
+    mocks.poll.mockRejectedValueOnce(new Error('run broke'));
+    await store().continueTask('try again');
+
+    expect(store().failedStage).toBe('executing');
+  });
+});
