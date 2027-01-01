@@ -162,6 +162,8 @@
 | **services/** | |
 | `src/services/delegateService.ts` | Delegate types + pluggable `DelegateEngine`. `ipcDelegateEngine` (Electron) plans heuristically for the approval UX, then EXECUTES non-blocking via `delegate.start` + polls `delegate.status` (Bodhi → orchestrator) so long runs stay observable; `mockDelegateEngine` is the non-Electron/test fallback. `delegateEngine` auto-selects |
 | **lib/** | |
+| `src/lib/delegateStages.ts` | Pure stage-state logic for the Delegate progress timeline (done / active / paused / failed / review / pending) |
+| `src/lib/delegateStages.test.ts` | Stage states for every Delegate status, and for a failure on each stage |
 | `src/lib/qrcode.ts` | Dependency-free QR encoder (byte mode + Reed-Solomon, v1–10) — `generateQrMatrix` / `qrToSvg` |
 | `src/lib/tabTheme.ts` | Per-tab accent colours (Artha/Workflows/Code/Delegate) as raw values for dynamic inline styles; mirrors the `artha-tab-*` Tailwind/CSS tokens |
 | `src/lib/newChat.ts` | `createChat()` — the ONE new-chat flow (create session → attach project root scope → activate); shared by Sidebar, ProjectHome, CommandPalette, and SkillsPanel rerun so every entry point starts a chat with the same context |
@@ -180,7 +182,7 @@
 | `DelegateTab.tsx` | Canvas for the Delegate room — switches between the goal-entry hero (idle) and the working view (timeline + plan + result) |
 | `DelegateTaskInput.tsx` | Goal entry hero — textarea ("What would you like Artha to take care of?") + "Delegate" CTA + clickable example goals |
 | `DelegatePlanView.tsx` | Renders the generated plan — summary, ordered steps (tools/agent/status), expected output, and the approval gate when paused |
-| `DelegateProgressTimeline.tsx` | Vertical stage tracker (understand → context → plan → run → review → complete) derived from the task status |
+| `DelegateProgressTimeline.tsx` | Vertical stage tracker (understand → context → plan → run → review → complete) derived from the task status; a failed task keeps its finished stages and marks the one it failed on |
 | `DelegateResultView.tsx` | Final output — prose summary, generated files, suggested next actions |
 | **components/ExecutionLog/** | |
 | `ExecutionLog.tsx` | Live step-by-step view of the ReAct loop's actions |

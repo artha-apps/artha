@@ -3,60 +3,35 @@
  *
  * Renders the six user-facing stages of the Delegate flow (understand → gather
  * context → plan → run → review → complete) and derives each stage's state
- * (done / active / paused / pending) from the current `DelegateStatus`. The
- * `awaiting_confirmation` status is shown as a "paused" marker on the run stage
- * so it's obvious Artha is waiting on the user, not stalled.
+ * (done / active / paused / failed / pending) from the current `DelegateStatus`.
+ * The `awaiting_confirmation` status is shown as a "paused" marker on the
+ * planning stage so it's obvious Artha is waiting on the user, not stalled. A
+ * failed task keeps its finished stages and marks the one it failed on.
  */
-import { Loader2, Check, Pause, Brain, Database, ListChecks, Cog, SearchCheck, Flag } from 'lucide-react';
+import { Loader2, Check, Pause, Brain, Database, ListChecks, Cog, SearchCheck, Flag, X } from 'lucide-react';
 import type { DelegateStatus } from '../../services/delegateService';
 import { tabTheme } from '../../lib/tabTheme';
+import { STAGE_KEYS, stageStates, type StageKey } from '../../lib/delegateStages';
 
-interface Stage {
-  /** The status the stage becomes "active" on. */
-  key: DelegateStatus;
-  label: string;
-  icon: typeof Brain;
+/** How each row reads. Order and state come from lib/delegateStages. */
+const STAGES: Record<StageKey, { label: string; icon: typeof Brain }> = {
+  understanding:      { label: 'Understanding request',      icon: Brain },
+  retrieving_context: { label: 'Gathering context',          icon: Database },
+  planning:           { label: 'Planning execution',         icon: ListChecks },
+  executing:          { label: 'Running agents & workflows', icon: Cog },
+  reviewing:          { label: 'Reviewing output',           icon: SearchCheck },
+  completed:          { label: 'Completed',                  icon: Flag },
+};
+
+interface Props {
+  status: DelegateStatus;
+  /** The stage that was running when the task failed; null if unknown. */
+  failedStage: DelegateStatus | null;
 }
 
-/** The ordered stages shown to the user. `awaiting_confirmation`, `idle`, and
- *  `failed` are lifecycle states but not their own rows — they're reflected as
- *  paused/hidden/error states on the rows below. */
-const STAGES: Stage[] = [
-  { key: 'understanding',      label: 'Understanding request',       icon: Brain },
-  { key: 'retrieving_context', label: 'Gathering context',           icon: Database },
-  { key: 'planning',           label: 'Planning execution',          icon: ListChecks },
-  { key: 'executing',          label: 'Running agents & workflows',  icon: Cog },
-  { key: 'reviewing',          label: 'Reviewing output',            icon: SearchCheck },
-  { key: 'completed',          label: 'Completed',                   icon: Flag },
-];
-
-type StageState = 'done' | 'active' | 'paused' | 'pending' | 'review';
-
-/** The stage a status maps onto. `awaiting_confirmation` rests on `planning`
- *  (planning is finished; we're paused before running). */
-function activeStageIndex(status: DelegateStatus): number {
-  if (status === 'awaiting_confirmation') return STAGES.findIndex((s) => s.key === 'planning');
-  const i = STAGES.findIndex((s) => s.key === status);
-  return i;
-}
-
-const LAST = STAGES.length - 1;
-
-export default function DelegateProgressTimeline({ status }: { status: DelegateStatus }) {
+export default function DelegateProgressTimeline({ status, failedStage }: Props) {
   const theme = tabTheme('delegate');
-  const activeIdx = activeStageIndex(status);
-  const paused = status === 'awaiting_confirmation';
-
-  const stateFor = (i: number): StageState => {
-    if (status === 'completed') return 'done';
-    // needs_review: the run finished but was NOT machine-verified — every stage
-    // up to the last is done, and the final stage is 'review' (amber), never a
-    // green "Completed".
-    if (status === 'needs_review') return i < LAST ? 'done' : 'review';
-    if (i < activeIdx) return 'done';
-    if (i === activeIdx) return paused ? 'paused' : 'active';
-    return 'pending';
-  };
+  const states = stageStates(status, failedStage);
 
   return (
     <div className="rounded-xl border border-artha-border bg-artha-surface p-4">
@@ -64,16 +39,19 @@ export default function DelegateProgressTimeline({ status }: { status: DelegateS
         Progress
       </h2>
       <ol className="space-y-0.5">
-        {STAGES.map((stage, i) => {
-          const state = stateFor(i);
+        {STAGE_KEYS.map((key, i) => {
+          const state = states[i];
+          const stage = STAGES[key];
           const Icon = stage.icon;
-          const isLast = i === STAGES.length - 1;
+          const isLast = i === STAGE_KEYS.length - 1;
           return (
-            <li key={stage.key} className="flex gap-3">
+            <li key={key} className="flex gap-3">
               {/* Marker + connector rail */}
               <div className="flex flex-col items-center">
                 <div
-                  className="flex items-center justify-center w-7 h-7 rounded-full border transition-colors"
+                  className={`flex items-center justify-center w-7 h-7 rounded-full border transition-colors ${
+                    state === 'failed' ? 'border-artha-danger bg-artha-danger/10' : ''
+                  }`}
                   style={
                     state === 'done'
                       ? { backgroundColor: theme.accent, borderColor: theme.accent }
@@ -88,6 +66,8 @@ export default function DelegateProgressTimeline({ status }: { status: DelegateS
                     <Loader2 size={13} className="animate-spin" style={{ color: theme.accent }} />
                   ) : state === 'paused' ? (
                     <Pause size={12} style={{ color: theme.accent }} />
+                  ) : state === 'failed' ? (
+                    <X size={14} className="text-artha-danger" />
                   ) : state === 'review' ? (
                     <Icon size={13} className="text-artha-warn" />
                   ) : (
@@ -109,6 +89,7 @@ export default function DelegateProgressTimeline({ status }: { status: DelegateS
                   className={`text-sm ${
                     state === 'pending' ? 'text-artha-subtle'
                       : state === 'review' ? 'text-artha-warn font-medium'
+                      : state === 'failed' ? 'text-artha-danger font-medium'
                       : 'text-artha-text'
                   } ${state === 'active' ? 'font-medium' : ''}`}
                 >
@@ -116,6 +97,9 @@ export default function DelegateProgressTimeline({ status }: { status: DelegateS
                 </span>
                 {state === 'paused' && (
                   <span className="ml-2 text-[11px] text-artha-muted">awaiting your approval</span>
+                )}
+                {state === 'failed' && (
+                  <span className="ml-2 text-[11px] text-artha-danger">failed here</span>
                 )}
               </div>
             </li>

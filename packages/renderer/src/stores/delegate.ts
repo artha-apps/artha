@@ -23,6 +23,9 @@ import {
 
 interface DelegateState {
   status: DelegateStatus;
+  /** The stage that was running when `status` became `failed`; null when no
+   *  stage is known. Read only while failed. */
+  failedStage: DelegateStatus | null;
   /** The goal the user handed over (kept across the plan/execute lifecycle). */
   goal: string;
   plan: DelegatePlan | null;
@@ -145,6 +148,7 @@ function claimTask(): () => boolean {
 
 export const useDelegateStore = create<DelegateState>((set, get) => ({
   status: restored?.status ?? 'idle',
+  failedStage: null,
   goal: restored?.goal ?? '',
   plan: restored?.plan ?? null,
   result: restored?.result ?? null,
@@ -166,7 +170,7 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
       plan = await delegateEngine.plan(trimmed, (s) => { if (isCurrent()) set({ status: s }); });
     } catch (err) {
       if (!isCurrent()) return;
-      set({ status: 'failed', error: err instanceof Error ? err.message : String(err) });
+      set({ status: 'failed', failedStage: get().status, error: err instanceof Error ? err.message : String(err) });
       return;
     }
     // An abandoned goal's plan must not be shown, and above all not run.
@@ -199,7 +203,7 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
   reset: () => {
     claimTask();
     set({
-      status: 'idle', goal: '', plan: null, result: null, error: null,
+      status: 'idle', failedStage: null, goal: '', plan: null, result: null, error: null,
       runId: null, sessionId: null, thread: [], stopping: false,
     });
     persist({ status: 'idle', goal: '', plan: null, result: null, runId: null, sessionId: null });
@@ -231,10 +235,13 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
     // wrong one. That's why follow-ups didn't work.)
     const isCurrent = claimTask();
     set({ error: null, status: 'executing', result: null, stopping: false });
+    // Until the backend starts the follow-up run, no stage of it has happened.
+    let started = false;
     try {
       const res = await window.artha.delegate.continue(sessionId, trimmed);
       if (!isCurrent()) return;
-      if (!res.ok || !res.runId) { set({ status: 'failed', error: res.error ?? 'Could not continue the task.' }); return; }
+      if (!res.ok || !res.runId) { set({ status: 'failed', failedStage: null, error: res.error ?? 'Could not continue the task.' }); return; }
+      started = true;
       set({ runId: res.runId });
       await get().loadThread();
       if (!isCurrent()) return;
@@ -248,7 +255,7 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
       await get().loadThread();
     } catch (err) {
       if (!isCurrent()) return;
-      set({ status: 'failed', error: err instanceof Error ? err.message : String(err) });
+      set({ status: 'failed', failedStage: started ? get().status : null, error: err instanceof Error ? err.message : String(err) });
       void get().loadThread();
     }
   },
@@ -274,7 +281,8 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
         const st = await window.artha.delegate.status(runId, sessionId);
         if (!isCurrent()) return;
         if (st.status === 'failed') {
-          set({ status: 'failed', error: st.message || st.output || 'The task did not complete.' });
+          // History records that it failed, not how far it got.
+          set({ status: 'failed', failedStage: null, error: st.message || st.output || 'The task did not complete.' });
         } else if (st.status === 'running') {
           // The callbacks that started this run were silenced when the screen
           // moved on, so follow it from here or the result never appears.
@@ -290,7 +298,7 @@ export const useDelegateStore = create<DelegateState>((set, get) => ({
             set({ result, status: result.verified ? 'completed' : 'needs_review' });
           } catch (err) {
             if (!isCurrent()) return;
-            set({ status: 'failed', error: err instanceof Error ? err.message : String(err) });
+            set({ status: 'failed', failedStage: get().status, error: err instanceof Error ? err.message : String(err) });
           }
         } else {
           set({
@@ -381,7 +389,7 @@ async function runExecution(
     });
   } catch (err) {
     if (!isCurrent()) return;
-    set({ status: 'failed', error: err instanceof Error ? err.message : String(err) });
+    set({ status: 'failed', failedStage: get().status, error: err instanceof Error ? err.message : String(err) });
     persist({
       status: 'failed', goal: get().goal, plan: get().plan, result: null,
       runId: get().runId, sessionId: get().sessionId,

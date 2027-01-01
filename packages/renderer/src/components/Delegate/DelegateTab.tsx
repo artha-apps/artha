@@ -23,7 +23,7 @@ import DelegateResultView from './DelegateResultView';
 
 export default function DelegateTab() {
   const {
-    status, goal, plan, result, error, thread, stopping, runId, tasks,
+    status, failedStage, goal, plan, result, error, thread, stopping, runId, tasks,
     submit, confirm, cancel, reset, stop, continueTask, openTask, loadTasks, decide,
   } = useDelegateStore();
 
@@ -132,7 +132,7 @@ export default function DelegateTab() {
         )}
 
         {/* Progress timeline */}
-        <DelegateProgressTimeline status={status} />
+        <DelegateProgressTimeline status={status} failedStage={failedStage} />
 
         {/* Plan (with the approval gate when paused) */}
         {plan && (
